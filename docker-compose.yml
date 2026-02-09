@@ -1,0 +1,165 @@
+version: "3.8"
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: multimodal_ai_db
+    environment:
+      POSTGRES_USER: ${DB_USER:-user}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-password}
+      POSTGRES_DB: multimodal_ai
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U user"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis Cache & Message Broker
+  redis:
+    image: redis:7-alpine
+    container_name: multimodal_ai_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # FastAPI Application
+  api:
+    build:
+      context: ./backend
+      dockerfile: docker/Dockerfile
+    container_name: multimodal_ai_api
+    environment:
+      - DATABASE_URL=postgresql://user:password@postgres:5432/multimodal_ai
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - DEVICE=cpu # Change to cuda if GPU available
+    volumes:
+      - ./uploads:/app/uploads
+      - ./outputs:/app/outputs
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  # Celery Worker - Text to Image
+  celery_text_to_image:
+    build:
+      context: ./backend
+      dockerfile: docker/Dockerfile
+    container_name: multimodal_ai_worker_text2img
+    environment:
+      - DATABASE_URL=postgresql://user:password@postgres:5432/multimodal_ai
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - DEVICE=cpu
+    volumes:
+      - ./uploads:/app/uploads
+      - ./outputs:/app/outputs
+    depends_on:
+      - redis
+      - postgres
+    command: celery -A app.tasks worker --loglevel=info -Q text_to_image -c 1
+
+  # Celery Worker - Image to Image
+  celery_image_to_image:
+    build:
+      context: ./backend
+      dockerfile: docker/Dockerfile
+    container_name: multimodal_ai_worker_img2img
+    environment:
+      - DATABASE_URL=postgresql://user:password@postgres:5432/multimodal_ai
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - DEVICE=cpu
+    volumes:
+      - ./uploads:/app/uploads
+      - ./outputs:/app/outputs
+    depends_on:
+      - redis
+      - postgres
+    command: celery -A app.tasks worker --loglevel=info -Q image_to_image -c 1
+
+  # Celery Worker - Text to Video
+  celery_text_to_video:
+    build:
+      context: ./backend
+      dockerfile: docker/Dockerfile
+    container_name: multimodal_ai_worker_text2video
+    environment:
+      - DATABASE_URL=postgresql://user:password@postgres:5432/multimodal_ai
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - DEVICE=cpu
+    volumes:
+      - ./uploads:/app/uploads
+      - ./outputs:/app/outputs
+    depends_on:
+      - redis
+      - postgres
+    command: celery -A app.tasks worker --loglevel=info -Q text_to_video -c 1
+
+  # Celery Worker - Image to Text
+  celery_image_to_text:
+    build:
+      context: ./backend
+      dockerfile: docker/Dockerfile
+    container_name: multimodal_ai_worker_img2text
+    environment:
+      - DATABASE_URL=postgresql://user:password@postgres:5432/multimodal_ai
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - DEVICE=cpu
+    volumes:
+      - ./uploads:/app/uploads
+      - ./outputs:/app/outputs
+    depends_on:
+      - redis
+      - postgres
+    command: celery -A app.tasks worker --loglevel=info -Q image_to_text -c 1
+
+  # Celery Beat Scheduler (for periodic tasks)
+  celery_beat:
+    build:
+      context: ./backend
+      dockerfile: docker/Dockerfile
+    container_name: multimodal_ai_beat
+    environment:
+      - DATABASE_URL=postgresql://user:password@postgres:5432/multimodal_ai
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+    volumes:
+      - ./uploads:/app/uploads
+      - ./outputs:/app/outputs
+    depends_on:
+      - redis
+      - postgres
+    command: celery -A app.tasks beat --loglevel=info
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  default:
+    name: multimodal_ai_network
